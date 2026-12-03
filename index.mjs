@@ -138,14 +138,27 @@ function sendJson(res, statusCode, payload, extraHeaders = {}) {
   res.end(body);
 }
 
-function sendHtml(res, statusCode, html) {
+// Browsers also apply form-action to the redirect that follows a form POST, so
+// the login page must allow the client's (already validated) redirect_uri origin.
+function redirectOrigin(redirectUri) {
+  try {
+    const u = new URL(redirectUri);
+    return u.protocol === "http:" || u.protocol === "https:" ? u.origin : "";
+  } catch {
+    return "";
+  }
+}
+
+function sendHtml(res, statusCode, html, redirectUri = "") {
+  const formAction = ["'self'", "https://github.com", redirectOrigin(redirectUri)]
+    .filter(Boolean)
+    .join(" ");
   res.writeHead(statusCode, {
     "Content-Type": "text/html; charset=utf-8",
     "Content-Length": Buffer.byteLength(html),
     "Cache-Control": "no-store",
     "X-Frame-Options": "DENY",
-    "Content-Security-Policy":
-      "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https://github.com",
+    "Content-Security-Policy": `default-src 'none'; style-src 'unsafe-inline'; form-action ${formAction}`,
   });
   res.end(html);
 }
@@ -257,7 +270,8 @@ export function createHttpServer({ client, env = process.env, fetchImpl = global
         return sendHtml(
           res,
           200,
-          oauth.renderLoginPage({ csrf, clientName: resolved.name })
+          oauth.renderLoginPage({ csrf, clientName: resolved.name }),
+          redirectUri
         );
       }
 
@@ -280,7 +294,8 @@ export function createHttpServer({ client, env = process.env, fetchImpl = global
                 csrf: freshCsrf,
                 clientName: result.csrfData.clientName || "MCP Client",
                 errorMessage: result.error,
-              })
+              }),
+              result.csrfData.redirectUri
             );
           }
           return sendJson(res, result.status || 400, {
