@@ -5,11 +5,12 @@ import http from "node:http";
 import readline from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { MijnHostClient } from "./client.mjs";
+import { McpOAuthProvider, getPublicOrigin } from "./oauth.mjs";
 import { TOOLS, callTool } from "./tools.mjs";
 
 const SERVER_INFO = {
   name: "mijn-host-mcp",
-  version: "1.0.0",
+  version: "1.1.0",
 };
 
 const SUPPORTED_PROTOCOL_VERSIONS = new Set([
@@ -126,45 +127,240 @@ function readRequestBody(req, maxBytes = 1024 * 1024) {
   });
 }
 
-function sendJson(res, statusCode, payload) {
+function sendJson(res, statusCode, payload, extraHeaders = {}) {
   const body = JSON.stringify(payload);
   res.writeHead(statusCode, {
     "Content-Type": "application/json; charset=utf-8",
     "Content-Length": Buffer.byteLength(body),
     "Cache-Control": "no-store",
+    ...extraHeaders,
   });
   res.end(body);
 }
 
-export function createHttpServer({ client, env = process.env } = {}) {
-  const authToken = (env.MCP_AUTH_TOKEN || "").trim();
+function sendHtml(res, statusCode, html) {
+  res.writeHead(statusCode, {
+    "Content-Type": "text/html; charset=utf-8",
+    "Content-Length": Buffer.byteLength(html),
+    "Cache-Control": "no-store",
+    "X-Frame-Options": "DENY",
+    "Content-Security-Policy":
+      "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https://github.com",
+  });
+  res.end(html);
+}
+
+function sendRedirect(res, location) {
+  res.writeHead(302, {
+    Location: location,
+    "Cache-Control": "no-store",
+  });
+  res.end();
+}
+
+export function createHttpServer({ client, env = process.env, fetchImpl = globalThis.fetch } = {}) {
+  const staticToken = (env.MCP_AUTH_TOKEN || "").trim();
   const allowUnauthenticated =
     String(env.MCP_ALLOW_UNAUTHENTICATED || "").toLowerCase() === "true";
+  const oauth = new McpOAuthProvider({ env, fetchImpl });
 
-  if (!authToken && !allowUnauthenticated) {
+  if (!oauth.enabled && !staticToken && !allowUnauthenticated) {
     throw new Error(
-      "MCP_AUTH_TOKEN is required in HTTP mode (or set MCP_ALLOW_UNAUTHENTICATED=true for trusted private networks only)."
+      "Set MCP_OAUTH_SECRET (for browser OAuth login) or MCP_AUTH_TOKEN (for static Bearer auth) in HTTP mode."
     );
   }
 
   return http.createServer(async (req, res) => {
     const url = new URL(req.url || "/", "http://localhost");
+    const origin = getPublicOrigin(req, env);
 
+    // Health endpoint
     if (url.pathname === "/healthz" && req.method === "GET") {
       return sendJson(res, 200, {
         ok: true,
         server: SERVER_INFO.name,
         version: SERVER_INFO.version,
+        oauth: oauth.enabled ? oauth.mode : false,
       });
     }
 
+    // OAuth 2.1 Discovery & Endpoints (RFC 9728, RFC 8414, RFC 7591)
+    if (oauth.enabled) {
+      if (
+        req.method === "GET" &&
+        (url.pathname === "/.well-known/oauth-protected-resource" ||
+          url.pathname === "/.well-known/oauth-protected-resource/mcp")
+      ) {
+        return sendJson(res, 200, oauth.protectedResourceMetadata(origin));
+      }
+
+      if (req.method === "GET" && url.pathname === "/.well-known/oauth-authorization-server") {
+        return sendJson(res, 200, oauth.authorizationServerMetadata(origin));
+      }
+
+      if (req.method === "POST" && url.pathname === "/oauth/register") {
+        let raw;
+        try {
+          raw = await readRequestBody(req, 64 * 1024);
+        } catch (err) {
+          return sendJson(res, 413, { error: "invalid_request", error_description: err.message });
+        }
+        let body;
+        try {
+          body = JSON.parse(raw);
+        } catch {
+          return sendJson(res, 400, { error: "invalid_request", error_description: "Invalid JSON." });
+        }
+        const reg = oauth.registerClient(body);
+        return sendJson(res, reg.status, reg.body);
+      }
+
+      if (req.method === "GET" && url.pathname === "/oauth/authorize") {
+        const responseType = url.searchParams.get("response_type");
+        const clientId = url.searchParams.get("client_id") || "";
+        const redirectUri = url.searchParams.get("redirect_uri") || "";
+        const state = url.searchParams.get("state") || "";
+        const codeChallenge = url.searchParams.get("code_challenge") || "";
+        const codeChallengeMethod = url.searchParams.get("code_challenge_method") || "";
+        const resource = url.searchParams.get("resource") || "";
+
+        if (responseType !== "code") {
+          return sendJson(res, 400, {
+            error: "unsupported_response_type",
+            error_description: "Only response_type=code is supported.",
+          });
+        }
+        if (codeChallengeMethod !== "S256" || !codeChallenge) {
+          return sendJson(res, 400, {
+            error: "invalid_request",
+            error_description: "PKCE with code_challenge_method=S256 is required.",
+          });
+        }
+
+        const resolved = oauth.resolveClient(clientId, redirectUri);
+        if (!resolved) {
+          return sendJson(res, 400, {
+            error: "invalid_client",
+            error_description: "Invalid client_id or redirect_uri.",
+          });
+        }
+
+        const csrf = oauth.signCsrf({
+          clientId,
+          clientName: resolved.name,
+          redirectUri,
+          state,
+          codeChallenge,
+          resource,
+        });
+
+        return sendHtml(
+          res,
+          200,
+          oauth.renderLoginPage({ csrf, clientName: resolved.name })
+        );
+      }
+
+      if (req.method === "POST" && url.pathname === "/oauth/authorize") {
+        let raw;
+        try {
+          raw = await readRequestBody(req, 64 * 1024);
+        } catch (err) {
+          return sendHtml(res, 413, `<h1>Error</h1><p>${err.message}</p>`);
+        }
+        const formParams = new URLSearchParams(raw);
+        const result = await oauth.verifyLoginSubmission(formParams, origin);
+        if (!result.ok) {
+          if (result.csrfData) {
+            const freshCsrf = oauth.signCsrf(result.csrfData);
+            return sendHtml(
+              res,
+              401,
+              oauth.renderLoginPage({
+                csrf: freshCsrf,
+                clientName: result.csrfData.clientName || "MCP Client",
+                errorMessage: result.error,
+              })
+            );
+          }
+          return sendJson(res, result.status || 400, {
+            error: "access_denied",
+            error_description: result.error,
+          });
+        }
+        return sendRedirect(res, result.redirectLocation);
+      }
+
+      if (req.method === "GET" && url.pathname === "/oauth/github/callback") {
+        const result = await oauth.handleGithubCallback(url, origin);
+        if (!result.ok) {
+          return sendJson(res, result.status || 401, {
+            error: "access_denied",
+            error_description: result.error,
+          });
+        }
+        return sendRedirect(res, result.redirectLocation);
+      }
+
+      if (req.method === "POST" && url.pathname === "/oauth/token") {
+        let raw;
+        try {
+          raw = await readRequestBody(req, 64 * 1024);
+        } catch (err) {
+          return sendJson(res, 413, { error: "invalid_request", error_description: err.message });
+        }
+        let params;
+        const ct = String(req.headers["content-type"] || "").toLowerCase();
+        if (ct.includes("application/json")) {
+          try {
+            const obj = JSON.parse(raw);
+            params = new URLSearchParams(
+              Object.entries(obj).map(([k, v]) => [k, String(v ?? "")])
+            );
+          } catch {
+            return sendJson(res, 400, { error: "invalid_request", error_description: "Invalid JSON." });
+          }
+        } else {
+          params = new URLSearchParams(raw);
+        }
+        const exchanged = oauth.exchangeToken(params);
+        return sendJson(res, exchanged.status, exchanged.body);
+      }
+    }
+
+    // MCP Endpoint
     if (url.pathname !== "/mcp") {
       return sendJson(res, 404, { error: "Not found" });
     }
 
-    if (!allowUnauthenticated && !safeBearerEquals(req.headers.authorization, authToken)) {
-      res.setHeader("WWW-Authenticate", 'Bearer realm="mijn-host-mcp"');
-      return sendJson(res, 401, { error: "Unauthorized" });
+    let requestClient = client;
+    let requestEnv = env;
+
+    if (!allowUnauthenticated) {
+      const oauthSession = oauth.enabled ? oauth.verifyAccessToken(req.headers.authorization) : null;
+      const staticOk = staticToken && safeBearerEquals(req.headers.authorization, staticToken);
+
+      if (!oauthSession && !staticOk) {
+        const challenge = oauth.enabled
+          ? `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource"`
+          : 'Bearer realm="mijn-host-mcp"';
+        res.setHeader("WWW-Authenticate", challenge);
+        return sendJson(res, 401, { error: "Unauthorized" });
+      }
+
+      if (oauthSession) {
+        if (oauthSession.apiKey) {
+          requestClient = new MijnHostClient({
+            apiKey: oauthSession.apiKey,
+            baseUrl: env.MIJN_HOST_API_BASE_URL,
+            userAgent: env.MIJN_HOST_USER_AGENT,
+            fetchImpl,
+          });
+        }
+        if (oauth.mode === "apikey" && oauthSession.allowOrders) {
+          requestEnv = { ...env, MIJN_HOST_ALLOW_ORDERS: "true" };
+        }
+      }
     }
 
     if (req.method === "DELETE") {
@@ -195,7 +391,7 @@ export function createHttpServer({ client, env = process.env } = {}) {
     if (Array.isArray(parsed)) {
       const results = [];
       for (const item of parsed) {
-        const out = await handleRpcMessage(item, { client, env });
+        const out = await handleRpcMessage(item, { client: requestClient, env: requestEnv });
         if (out) results.push(out);
       }
       if (results.length === 0) {
@@ -206,7 +402,7 @@ export function createHttpServer({ client, env = process.env } = {}) {
       return sendJson(res, 200, results);
     }
 
-    const out = await handleRpcMessage(parsed, { client, env });
+    const out = await handleRpcMessage(parsed, { client: requestClient, env: requestEnv });
     if (!out) {
       res.writeHead(202);
       res.end();

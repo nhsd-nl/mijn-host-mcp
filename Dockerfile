@@ -1,7 +1,7 @@
 FROM node:22-alpine
 
 WORKDIR /app
-COPY package.json client.mjs tools.mjs index.mjs ./
+COPY package.json client.mjs oauth.mjs tools.mjs index.mjs ./
 
 ENV NODE_ENV=production \
     MCP_TRANSPORT=http \

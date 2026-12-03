@@ -1,6 +1,6 @@
 {
   "name": "mijn-host-mcp",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Zero-dependency MCP server for the mijn.host API v2 (domains, DNS, zones, nameservers, and orders).",
   "type": "module",
   "main": "index.mjs",

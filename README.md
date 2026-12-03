@@ -2,7 +2,9 @@
 
 Zero-dependency **Model Context Protocol (MCP)** server for the **mijn.host API v2** (Node.js 18+, no `npm install` required).
 
-Supports **both** local **stdio** mode and remote **Streamable HTTP** (`--http` / Docker) with Bearer-token authentication.
+Supports:
+- **Local stdio** mode (desktop clients)
+- **Remote Streamable HTTP (`--http` / Docker)** with full **MCP OAuth 2.1 (PKCE + Dynamic Client Registration)** browser login — works out of the box with **Claude.ai, Claude Desktop, Claude Code, Cursor, and T3 Code**.
 
 ## Features (19 tools)
 
@@ -27,16 +29,45 @@ Supports **both** local **stdio** mode and remote **Streamable HTTP** (`--http` 
 
 ### Domain Orders & Lifecycle (Safety-Gated)
 - `order_domain` — register a new domain or transfer one in (`auth_code`), with automatic `Idempotency-Key`
-  - **Safe by default:** runs an availability check + dry-run preview unless **both** `MIJN_HOST_ALLOW_ORDERS=true` **and** `confirm: true` are set.
+  - **Safe by default:** runs an availability check + dry-run preview unless **both** `MIJN_HOST_ALLOW_ORDERS=true` (or opted-in during API-key login) **and** `confirm: true` are set.
 - `cancel_domain` — schedule cancellation *(requires **both** `MIJN_HOST_ALLOW_DESTRUCTIVE=true` **and** `confirm: true`)*
 - `undo_cancel_domain` — reverse a scheduled cancellation
 
 ---
 
-## Mode 1: Local stdio (Mac / Desktop)
+## Remote Deployment with Browser OAuth 2.1 Login (Recommended for `delta` / Server)
 
-1. Generate an API key in your mijn.host dashboard: **Mijn Account → API**.
-2. Add to your MCP client (Claude Desktop, Cursor, Claude Code, or T3 Code):
+Set `MCP_OAUTH_SECRET` (`openssl rand -hex 32`) and `MCP_PUBLIC_URL` in `.env`, then pick your login mode:
+
+### Login Modes
+1. **`apikey` (default when `MIJN_HOST_API_KEY` is omitted — zero-secret server):**
+   - On connect, your browser opens a login screen asking for your **mijn.host API key** (plus optional `MCP_LOGIN_PASSWORD`).
+   - The key is verified live against mijn.host and sealed with **AES-256-GCM** inside your stateless OAuth access/refresh tokens — **never stored on disk**.
+2. **`password`:**
+   - Set `MIJN_HOST_API_KEY` + `MCP_LOGIN_PASSWORD` on the server; sign in with your password on the OAuth screen.
+3. **`github`:**
+   - Set `MIJN_HOST_API_KEY` + `GITHUB_CLIENT_ID` + `GITHUB_CLIENT_SECRET` + `GITHUB_ALLOWED_USERS=nheisterkamp`.
+   - Callback URL in GitHub OAuth App: `https://<your-domain>/oauth/github/callback`.
+
+```bash
+cp .env.example .env
+# Edit .env
+docker compose up -d --build
+```
+
+Example Caddy reverse proxy config:
+
+```caddyfile
+mcp.nhsd.nl {
+    reverse_proxy 127.0.0.1:8787
+}
+```
+
+Then connect any MCP client directly to **`https://mcp.nhsd.nl/mcp`** — OAuth discovery (`/.well-known/oauth-protected-resource`, `/.well-known/oauth-authorization-server`), Dynamic Client Registration (`/oauth/register`), PKCE `S256`, and refresh tokens are handled automatically.
+
+---
+
+## Local stdio Mode (Mac / Desktop)
 
 ```json
 {
@@ -53,43 +84,6 @@ Supports **both** local **stdio** mode and remote **Streamable HTTP** (`--http` 
   }
 }
 ```
-
-## Mode 2: Remote Streamable HTTP (Docker / Server)
-
-Ideal for hosting on your own server (e.g. behind Caddy / Tailscale):
-
-```bash
-cp .env.example .env
-# Fill in MIJN_HOST_API_KEY and MCP_AUTH_TOKEN (openssl rand -hex 32)
-docker compose up -d --build
-```
-
-Endpoints:
-- `POST /mcp` — Streamable HTTP MCP endpoint (`Authorization: Bearer <MCP_AUTH_TOKEN>`)
-- `GET /healthz` — unauthenticated health check (`{"ok":true,...}`)
-
-Example Caddy reverse proxy snippet:
-
-```caddyfile
-mcp.nhsd.nl {
-    reverse_proxy 127.0.0.1:8787
-}
-```
-
----
-
-## Environment Variables
-
-| Variable | Required | Default | Purpose |
-|---|:---:|---|---|
-| `MIJN_HOST_API_KEY` | Yes | — | API key from mijn.host (`Mijn Account -> API`) |
-| `MCP_TRANSPORT` | No | `stdio` | Set `http` (or pass `--http`) for Streamable HTTP mode |
-| `MCP_AUTH_TOKEN` | HTTP only | — | Bearer token required on `/mcp` in HTTP mode |
-| `HOST` / `PORT` | No | `127.0.0.1` / `8787` | HTTP bind host and port |
-| `MIJN_HOST_ALLOW_ORDERS` | No | `false` | Set `true` to allow real billable `order_domain` calls |
-| `MIJN_HOST_ALLOW_DESTRUCTIVE` | No | `false` | Set `true` to allow `cancel_domain` |
-| `MIJN_HOST_API_BASE_URL` | No | `https://mijn.host/api/v2` | Override API base URL |
-| `MIJN_HOST_USER_AGENT` | No | `mijn-host-mcp/1.0.0` | Custom `User-Agent` header |
 
 ## Running Tests
 
