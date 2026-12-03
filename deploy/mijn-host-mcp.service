@@ -1,0 +1,50 @@
+[Unit]
+Description=mijn.host MCP server (Streamable HTTP + OAuth 2.1)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=mijn-host-mcp
+Group=mijn-host-mcp
+WorkingDirectory=/opt/mijn-host-mcp/app
+EnvironmentFile=/opt/mijn-host-mcp/env
+Environment=NODE_ENV=production
+Environment=MCP_TRANSPORT=http
+Environment=HOST=127.0.0.1
+Environment=PORT=8781
+ExecStart=/usr/bin/node /opt/mijn-host-mcp/app/index.mjs --http
+Restart=always
+RestartSec=5
+MemoryMax=256M
+TasksMax=64
+
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ReadOnlyPaths=/opt/mijn-host-mcp
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+ProtectProc=invisible
+ProcSubset=pid
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RemoveIPC=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
