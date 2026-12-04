@@ -6,7 +6,7 @@ Supports:
 - **Local stdio** mode (desktop clients)
 - **Remote Streamable HTTP (`--http` / Docker)** with full **MCP OAuth 2.1 (PKCE + Dynamic Client Registration)** browser login — works out of the box with **Claude.ai, Claude Desktop, Claude Code, Cursor, and T3 Code**.
 
-## Features (19 tools)
+## Features (20 tools)
 
 ### Read-Only
 - `list_domains` — list all domains in your account
@@ -26,10 +26,11 @@ Supports:
 - `delete_dns_record` — remove a matching DNS record
 - `replace_dns_zone` — import/overwrite full BIND zonefile *(requires `confirm: true`)*
 - `update_domain_nameservers` — switch nameservers (explicit list or saved profile alias)
+- `update_domain_dnssec` — set or remove DNSSEC keys (DS) at the registry *(requires `confirm: true`)*
 
 ### Domain Orders & Lifecycle (Safety-Gated)
 - `order_domain` — register a new domain or transfer one in (`auth_code`), with automatic `Idempotency-Key`
-  - **Safe by default:** runs an availability check + dry-run preview unless **both** `MIJN_HOST_ALLOW_ORDERS=true` (or opted-in during API-key login) **and** `confirm: true` are set.
+  - **Safe by default:** runs an availability check + dry-run preview unless orders are allowed (the **"Allow billable domain orders"** box at sign-in, or `MIJN_HOST_ALLOW_ORDERS=true` on the server) **and** `confirm: true` is passed.
 - `cancel_domain` — schedule cancellation *(requires **both** `MIJN_HOST_ALLOW_DESTRUCTIVE=true` **and** `confirm: true`)*
 - `undo_cancel_domain` — reverse a scheduled cancellation
 

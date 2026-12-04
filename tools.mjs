@@ -276,11 +276,32 @@ export const TOOLS = [
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
   },
 
+  {
+    name: "update_domain_dnssec",
+    description:
+      "Set or remove a domain's DNSSEC keys (DS) at the registry. enabled=false removes all keys; enabled=true sets a key and needs flags, alg, protocol and pubKey. Removing keys while the zone is signed, or setting a key the nameservers don't sign with, can break resolution for validating resolvers, so this requires confirm=true; otherwise it returns a preview.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        domain: { type: "string", description: "Domain name, e.g. girafana.app" },
+        enabled: { type: "boolean", description: "false removes all DNSSEC keys at the registry; true sets the key below" },
+        flags: { type: "integer", enum: [256, 257], description: "DNSKEY flags (257 = KSK)" },
+        alg: { type: "integer", description: "DNSKEY algorithm number, e.g. 13 (ECDSAP256SHA256)" },
+        protocol: { type: "integer", description: "DNSKEY protocol, always 3" },
+        pubKey: { type: "string", description: "DNSKEY public key (base64)" },
+        confirm: { type: "boolean", description: "Must be true to change the keys at the registry." },
+      },
+      required: ["domain", "enabled"],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
+  },
+
   // MARK: - Billable / Destructive Domain Lifecycle Tools
   {
     name: "order_domain",
     description:
-      "Register a new domain or transfer an existing domain (provide auth_code for transfers). Safety guard: requires confirm=true AND env MIJN_HOST_ALLOW_ORDERS=true to place a billable order; otherwise runs an availability check and dry-run preview.",
+      "Register a new domain or transfer an existing domain (provide auth_code for transfers). Safety guard: places a billable order only with confirm=true, and only when orders are allowed: the 'Allow billable domain orders' box was ticked at sign-in, or the server sets MIJN_HOST_ALLOW_ORDERS=true. Otherwise it runs an availability check and dry-run preview.",
     inputSchema: {
       type: "object",
       properties: {
@@ -316,7 +337,7 @@ export const TOOLS = [
         },
         confirm: {
           type: "boolean",
-          description: "Must be true (along with MIJN_HOST_ALLOW_ORDERS=true) to place the real paid order.",
+          description: "Must be true to place the real paid order (orders must also be allowed at sign-in or by MIJN_HOST_ALLOW_ORDERS=true).",
         },
       },
       required: ["domain"],
@@ -415,6 +436,36 @@ export async function callTool(name, args = {}, client, env = process.env) {
       return formatJson(await client.replaceDnsZone(domain, args.zonefile));
     }
 
+    case "update_domain_dnssec": {
+      const domain = normalizeDomain(args.domain);
+      let dnssec;
+      if (args.enabled === false) {
+        dnssec = { enabled: false };
+      } else {
+        for (const k of ["flags", "alg", "protocol", "pubKey"]) {
+          if (args[k] === undefined || args[k] === "") {
+            throw new Error(`enabled=true needs '${k}'.`);
+          }
+        }
+        dnssec = {
+          enabled: true,
+          flags: args.flags,
+          alg: args.alg,
+          protocol: args.protocol,
+          pubKey: args.pubKey,
+        };
+      }
+      if (args.confirm !== true) {
+        return formatJson({
+          status: "preview_only",
+          message: "DNSSEC not changed. Re-run with confirm=true to send this to the registry.",
+          domain,
+          would_send_payload: { dnssec },
+        });
+      }
+      return formatJson(await client.updateDomain(domain, { dnssec }));
+    }
+
     case "update_domain_nameservers": {
       const domain = normalizeDomain(args.domain);
       const payload = {};
@@ -432,8 +483,8 @@ export async function callTool(name, args = {}, client, env = process.env) {
 
     case "order_domain": {
       const domain = normalizeDomain(args.domain);
-      const payload = { domain };
-      if (args.auth_code) payload.auth_code = args.auth_code;
+      const payload = { domain, type: args.auth_code ? "transfer" : "register" };
+      if (args.auth_code) payload.transfer_code = args.auth_code;
       if (args.nameserver) payload.nameserver = args.nameserver;
       if (Array.isArray(args.nameservers) && args.nameservers.length > 0) {
         payload.nameservers = args.nameservers;
@@ -452,7 +503,7 @@ export async function callTool(name, args = {}, client, env = process.env) {
           status: "dry_run",
           action: args.auth_code ? "transfer" : "register",
           blocked_reason: !ordersAllowed
-            ? "MIJN_HOST_ALLOW_ORDERS is not set to 'true'. Set MIJN_HOST_ALLOW_ORDERS=true and pass confirm=true to place real billable orders."
+            ? "Orders are not allowed in this session. Sign in again and tick 'Allow billable domain orders' (or set MIJN_HOST_ALLOW_ORDERS=true on the server), then pass confirm=true."
             : "Pass confirm=true to place the real billable order.",
           would_send_payload: payload,
           availability,

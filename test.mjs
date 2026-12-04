@@ -165,7 +165,7 @@ test("order_domain blocks billable orders without MIJN_HOST_ALLOW_ORDERS=true an
   assert.equal(calls[1].method, "POST");
   assert.equal(calls[1].url, "https://mijn.host/api/v2/domains/order?wait=15");
   assert.ok(calls[1].headers["Idempotency-Key"]);
-  assert.deepEqual(calls[1].body, { domain: "giraffana.app" });
+  assert.deepEqual(calls[1].body, { domain: "giraffana.app", type: "register" });
 });
 
 test("cancel_domain and replace_dns_zone enforce safety guards", async () => {
@@ -465,4 +465,31 @@ test("OAuth 2.1 full flow (discovery -> DCR -> PKCE login with mijn.host API key
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }
+});
+
+test("update_domain_dnssec previews without confirm and sends dnssec on confirm", async () => {
+  const { fetchImpl, calls } = createMockFetch(() => ({
+    status: 200,
+    body: { status: 200 },
+  }));
+  const client = new MijnHostClient({ apiKey: "test-key", fetchImpl });
+  const call = (id, args) =>
+    handleRpcMessage(
+      { jsonrpc: "2.0", id, method: "tools/call", params: { name: "update_domain_dnssec", arguments: args } },
+      { client, env: {} }
+    );
+
+  const preview = await call(1, { domain: "example.nl", enabled: false });
+  assert.equal(JSON.parse(preview.result.content[0].text).status, "preview_only");
+  assert.equal(calls.length, 0);
+
+  const missingKey = await call(2, { domain: "example.nl", enabled: true, confirm: true });
+  assert.equal(missingKey.result.isError, true);
+  assert.equal(calls.length, 0);
+
+  await call(3, { domain: "example.nl", enabled: false, confirm: true });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].method, "PUT");
+  assert.equal(calls[0].url, "https://mijn.host/api/v2/domains/example.nl");
+  assert.deepEqual(calls[0].body, { dnssec: { enabled: false } });
 });
